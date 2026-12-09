@@ -117,6 +117,7 @@ async function espnTable(path) {
         losses: num("losses"),
         ties: num("ties"),
         gp: num("gamesPlayed"),
+        gd: Number(String(stats.pointDifferential?.displayValue || "0").replace("+", "")) || 0,
       });
     }
   }
@@ -200,7 +201,10 @@ async function footballIdeas() {
       if (fav.rank > 8 && gap < 12) continue;
       const homeBonus = homeFav ? 6 : -4;
       const wreck = dog.wins <= 2 ? 4 : 0;
-      const score = gapPer * 10 + homeBonus + wreck + (fav.rank <= 3 ? 3 : 0);
+      const gdGap = (fav.gd || 0) - (dog.gd || 0);
+      if (!homeFav && gdGap < 8) continue;
+      const gdBonus = gdGap >= 15 ? 2 : gdGap < 0 ? -4 : 0;
+      const score = gapPer * 10 + homeBonus + wreck + gdBonus + (fav.rank <= 3 ? 3 : 0);
       if (score < 12) continue;
       const why = homeFav
         ? `${fav.pts} очков против ${dog.pts}, дома`
@@ -222,7 +226,16 @@ async function hockeyIdeas() {
   const pts = {};
   for (const r of stand.standings || []) {
     const ab = r.teamAbbrev?.default;
-    pts[ab] = { p: r.points, w: r.wins, l: r.losses, ot: r.otLosses, name: r.teamCommonName?.default || ab };
+    pts[ab] = {
+      p: r.points,
+      w: r.wins,
+      l: r.losses,
+      ot: r.otLosses,
+      name: r.teamCommonName?.default || ab,
+      homeP: r.homePoints || 0,
+      roadP: r.roadPoints || 0,
+      gd: r.goalDifferential || 0,
+    };
   }
   const ideas = [];
   const days = [0, 1].map((n) => {
@@ -246,7 +259,9 @@ async function hockeyIdeas() {
         const dog = homeFav ? A : H;
         const gap = fav.p - dog.p;
         if (gap < 8) continue;
-        const score = gap + (homeFav ? 4 : -3) - 6;
+        if (!homeFav && A.roadP + 4 < H.homeP) continue;
+        const gdBonus = fav.gd - dog.gd >= 15 ? 2 : 0;
+        const score = gap + (homeFav ? 4 : -3) + gdBonus - 6;
         if (score < 6) continue;
         const home = g.homeTeam?.commonName?.default || H.name;
         const away = g.awayTeam?.commonName?.default || A.name;
@@ -327,22 +342,33 @@ async function loadRankings(kind) {
     .filter((p) => p.name && p.rank);
 }
 
-function matchPlayer(pool, fsName) {
+function splitFsName(fsName) {
   const bits = norm(fsName).split(" ").filter(Boolean);
   if (bits.length < 2) return null;
   const initial = bits.at(-1).length === 1 ? bits.pop() : "";
-  const last = bits.join(" ");
+  return { initial, last: bits.join(" ") };
+}
+function sameLast(plast, last) {
+  return plast === last || last.endsWith(plast) || plast.endsWith(last);
+}
+function matchPlayer(pool, fsName) {
+  const parts = splitFsName(fsName);
+  if (!parts) return null;
   const cands = [];
   for (const p of pool) {
     const pbits = norm(p.name).split(" ").filter(Boolean);
     const plast = pbits.at(-1);
     const pfirst = pbits[0] || "";
-    const sameLast = plast === last || last.endsWith(plast) || plast.endsWith(last);
-    if (!sameLast) continue;
-    if (initial && !pfirst.startsWith(initial)) continue;
+    if (!sameLast(plast, parts.last)) continue;
+    if (parts.initial && !pfirst.startsWith(parts.initial)) continue;
     cands.push(p);
   }
   return cands.length === 1 ? cands[0] : null;
+}
+function lastNameInPool(pool, fsName) {
+  const parts = splitFsName(fsName);
+  if (!parts) return false;
+  return pool.some((p) => sameLast(norm(p.name).split(" ").at(-1), parts.last));
 }
 
 async function tennisIdeas() {
@@ -374,17 +400,26 @@ async function tennisIdeas() {
       const pool = /WTA/.test(tour) ? wta : atp;
       const H = matchPlayer(pool, home);
       const A = matchPlayer(pool, away);
+      const homeOut = !H && !lastNameInPool(pool, home);
+      const awayOut = !A && !lastNameInPool(pool, away);
+      if ((!H && !homeOut) || (!A && !awayOut)) continue;
       if (!H && !A) continue;
-      const hr = H?.rank ?? 220;
-      const ar = A?.rank ?? 220;
-      if (hr <= 25 && ar <= 25) continue;
-      const firstFav = hr <= ar;
+      const hr = H?.rank ?? 200;
+      const ar = A?.rank ?? 200;
+      const hp = H?.points ?? 0;
+      const ap = A?.points ?? 0;
+      if (hr <= 30 && ar <= 30) continue;
+      const firstFav = hr < ar || (hr === ar && hp >= ap);
       const fav = firstFav ? H : A;
       const dogRank = firstFav ? ar : hr;
       const favRank = firstFav ? hr : ar;
+      const favPoints = firstFav ? hp : ap;
+      const dogPoints = firstFav ? ap : hp;
       if (!fav || favRank > 40) continue;
       const gap = dogRank - favRank;
-      if (gap < 40 && !(favRank <= 20 && dogRank >= 80)) continue;
+      const pointsOk = dogPoints === 0 ? favPoints >= 800 : favPoints >= dogPoints * 2;
+      const rankOk = gap >= 50 || (favRank <= 20 && dogRank >= 80);
+      if (!pointsOk || !rankOk) continue;
       const key = `${norm(home)}|${norm(away)}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -394,15 +429,15 @@ async function tennisIdeas() {
         .replace("WTA - SINGLES: ", "WTA ")
         .replace(/ - Play Offs.*/, "")
         .slice(0, 72);
-      const dogText = dogRank >= 220 ? "нет места в топ-150" : `рейтинг ${dogRank}`;
+      const dogText = dogRank >= 200 ? "нет места в топ-150" : `рейтинг ${dogRank}`;
       const shortPrice = favRank <= 10 && dogRank >= 120 ? " Цена обычно короткая." : "";
-      const score = Math.min(gap, 100) / 6 + (favRank <= 15 ? 4 : 0) + (dogRank >= 100 ? 2 : 0) - 1;
+      const score = Math.min(gap, 80) / 8 + (favPoints >= 3000 ? 3 : 0) + (dogRank >= 100 ? 2 : 0) - 4;
       ideas.push({
         t: unix,
         hm: mskParts(unix).hm,
         sport: "tennis",
         score,
-        line: `${mskParts(unix).hm} ${home} — ${away}, победа ${favName.replace(/\.$/, "")}. Рейтинг ${favRank}, у соперника ${dogText}. ${shortTour}.${shortPrice}`,
+        line: `${mskParts(unix).hm} ${home} — ${away}, победа ${favName.replace(/\.$/, "")}. Рейтинг ${favRank} (${favPoints} очков), у соперника ${dogText}. ${shortTour}.${shortPrice}`,
       });
     }
   }
