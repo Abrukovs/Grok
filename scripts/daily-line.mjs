@@ -2,7 +2,8 @@
 // Writes docs/daily/YYYY-MM-DD.md (Moscow date).
 
 const NOW = Date.now();
-const HORIZON = 18 * 3600 * 1000;
+const HORIZON = 22 * 3600 * 1000;
+const MIN_ODDS = 1.45;
 const FS = { "User-Agent": "Mozilla/5.0", "x-fsign": "SW9D1eZo", Referer: "https://www.flashscore.com/" };
 
 function field(rec, k) {
@@ -197,15 +198,14 @@ async function footballIdeas() {
       const gap = fav.pts - dog.pts;
       const games = Math.max(fav.gp || 1, dog.gp || 1);
       const gapPer = gap / games;
-      if (gap < 8 || gapPer < 0.7) continue;
-      if (fav.rank > 8 && gap < 12) continue;
+      if (gap < 4 || gapPer < 0.3) continue;
+      if (fav.rank > 14 && gap < 8) continue;
       const homeBonus = homeFav ? 6 : -4;
       const wreck = dog.wins <= 2 ? 4 : 0;
       const gdGap = (fav.gd || 0) - (dog.gd || 0);
-      if (!homeFav && gdGap < 8) continue;
       const gdBonus = gdGap >= 15 ? 2 : gdGap < 0 ? -4 : 0;
       const score = gapPer * 10 + homeBonus + wreck + gdBonus + (fav.rank <= 3 ? 3 : 0);
-      if (score < 12) continue;
+      if (score < 6) continue;
       const why = homeFav
         ? `${fav.pts} очков против ${dog.pts}, дома`
         : `${fav.pts} очков против ${dog.pts}. Выезд`;
@@ -214,6 +214,9 @@ async function footballIdeas() {
         hm: mskParts(unix).hm,
         sport: "football",
         score,
+        home,
+        away,
+        side: homeFav ? "home" : "away",
         line: `${mskParts(unix).hm} ${home} — ${away}, ${homeFav ? "П1" : "П2"}. ${why}. ${H.league}`,
       });
     }
@@ -258,11 +261,11 @@ async function hockeyIdeas() {
         const fav = homeFav ? H : A;
         const dog = homeFav ? A : H;
         const gap = fav.p - dog.p;
-        if (gap < 8) continue;
-        if (!homeFav && A.roadP + 4 < H.homeP) continue;
+        if (gap < 4) continue;
+        if (!homeFav && A.roadP + 8 < H.homeP) continue;
         const gdBonus = fav.gd - dog.gd >= 15 ? 2 : 0;
         const score = gap + (homeFav ? 4 : -3) + gdBonus - 6;
-        if (score < 6) continue;
+        if (score < 2) continue;
         const home = g.homeTeam?.commonName?.default || H.name;
         const away = g.awayTeam?.commonName?.default || A.name;
         const why = homeFav
@@ -273,6 +276,9 @@ async function hockeyIdeas() {
           hm: mskParts(t).hm,
           sport: "hockey",
           score,
+          home,
+          away,
+          side: homeFav ? "home" : "away",
           line: `${mskParts(t).hm} ${home} — ${away}, ${homeFav ? "П1" : "П2"}. ${why}`,
         });
       }
@@ -310,9 +316,9 @@ async function nbaIdeas() {
       const fav = homeFav ? H : A;
       const dog = homeFav ? A : H;
       const winDiff = fav.w - dog.w;
-      if (winDiff < 4 && !(dog.w <= 2 && fav.w >= 7)) continue;
+      if (winDiff < 2 && !(dog.w <= 3 && fav.w >= 6)) continue;
       const score = winDiff * 2 + (homeFav ? 4 : -3) - 3;
-      if (score < 6) continue;
+      if (score < 3) continue;
       const home = h.team.shortDisplayName;
       const away = a.team.shortDisplayName;
       const why = homeFav
@@ -323,6 +329,9 @@ async function nbaIdeas() {
         hm: mskParts(t).hm,
         sport: "basketball",
         score,
+        home,
+        away,
+        side: homeFav ? "home" : "away",
         line: `${mskParts(t).hm} ${home} — ${away}, ${homeFav ? "П1" : "П2"}. ${why}`,
       });
     }
@@ -430,14 +439,16 @@ async function tennisIdeas() {
         .replace(/ - Play Offs.*/, "")
         .slice(0, 72);
       const dogText = dogRank >= 200 ? "нет места в топ-150" : `рейтинг ${dogRank}`;
-      const shortPrice = favRank <= 10 && dogRank >= 120 ? " Цена обычно короткая." : "";
       const score = Math.min(gap, 80) / 8 + (favPoints >= 3000 ? 3 : 0) + (dogRank >= 100 ? 2 : 0) - 4;
       ideas.push({
         t: unix,
         hm: mskParts(unix).hm,
         sport: "tennis",
         score,
-        line: `${mskParts(unix).hm} ${home} — ${away}, победа ${favName.replace(/\.$/, "")}. Рейтинг ${favRank} (${favPoints} очков), у соперника ${dogText}. ${shortTour}.${shortPrice}`,
+        home,
+        away,
+        side: firstFav ? "home" : "away",
+        line: `${mskParts(unix).hm} ${home} — ${away}, победа ${favName.replace(/\.$/, "")}. Рейтинг ${favRank} (${favPoints} очков), у соперника ${dogText}. ${shortTour}.`,
       });
     }
   }
@@ -485,14 +496,84 @@ async function euroIdeas() {
       hm: mskParts(t).hm,
       sport: "basketball",
       score,
+      home: hn,
+      away: an,
+      side: homeFav ? "home" : "away",
       line: `${mskParts(t).hm} ${short(hn)} — ${short(an)}, ${homeFav ? "П1" : "П2"}. Евролига. ${why}`,
     });
   }
   return ideas;
 }
 
+const GENERIC = new Set(["city", "united", "town", "athletic", "wanderers", "rovers", "hotspur", "palace", "county", "real", "club"]);
+const quotes = [];
+
+function americanToDecimal(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(String(raw).replace("+", "").trim());
+  if (!Number.isFinite(n) || n === 0) return null;
+  const d = n > 0 ? n / 100 + 1 : 100 / Math.abs(n) + 1;
+  return Math.round(d * 100) / 100;
+}
+function words(name) {
+  return norm(name).split(" ").filter((w) => w.length > 3 && !GENERIC.has(w));
+}
+function namesHit(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 5 && b.length >= 5 && (a.includes(b) || b.includes(a))) return true;
+  const aw = words(a);
+  const bw = words(b);
+  return aw.some((w) => bw.includes(w));
+}
+function quoteFor(home, away) {
+  const hn = norm(home);
+  const an = norm(away);
+  for (const q of quotes) {
+    if (namesHit(q.home, hn) && namesHit(q.away, an)) return { home: q.homeDec, away: q.awayDec };
+    if (namesHit(q.home, an) && namesHit(q.away, hn)) return { home: q.awayDec, away: q.homeDec };
+  }
+  return null;
+}
+async function loadQuotes() {
+  const paths = [...FOOT_LEAGUES.map(([p]) => p), "basketball/nba", "hockey/nhl", "tennis/atp", "tennis/wta"];
+  const days = [0, 1].map((n) => new Date(NOW + n * 86400000).toISOString().slice(0, 10).replace(/-/g, ""));
+  const jobs = [];
+  for (const path of paths) for (const dates of days) jobs.push({ path, dates });
+  for (let i = 0; i < jobs.length; i += 6) {
+    await Promise.all(
+      jobs.slice(i, i + 6).map(async ({ path, dates }) => {
+        try {
+          const body = await getJson(`https://site.web.api.espn.com/apis/site/v2/sports/${path}/scoreboard?dates=${dates}`);
+          for (const ev of body.events || []) {
+            const c = ev.competitions?.[0];
+            const ml = c?.odds?.[0]?.moneyline;
+            if (!ml || !c?.competitors) continue;
+            const home = c.competitors.find((x) => x.homeAway === "home");
+            const away = c.competitors.find((x) => x.homeAway === "away");
+            const label = (side) => side?.team?.displayName || side?.athlete?.displayName || "";
+            const homeDec = americanToDecimal(ml.home?.close?.odds ?? ml.home?.open?.odds);
+            const awayDec = americanToDecimal(ml.away?.close?.odds ?? ml.away?.open?.odds);
+            if (!label(home) || !label(away) || !homeDec || !awayDec) continue;
+            quotes.push({ home: norm(label(home)), away: norm(label(away)), homeDec, awayDec });
+          }
+        } catch (err) {
+          console.error("odds", path, dates, err.message);
+        }
+      }),
+    );
+  }
+  console.error("quotes", quotes.length);
+}
+
 const ideas = [];
 const errors = [];
+try {
+  await loadQuotes();
+} catch (err) {
+  errors.push(`odds: ${err.message}`);
+  console.error("odds", err);
+}
 for (const [name, fn] of [
   ["football", footballIdeas],
   ["hockey", hockeyIdeas],
@@ -508,18 +589,26 @@ for (const [name, fn] of [
   }
 }
 ideas.sort((a, b) => b.score - a.score || a.t - b.t);
-const top = ideas.slice(0, 8);
+const priced = [];
+for (const idea of ideas) {
+  const q = quoteFor(idea.home, idea.away);
+  const dec = q ? (idea.side === "home" ? q.home : q.away) : null;
+  if (!dec || dec < MIN_ODDS) continue;
+  idea.odds = dec;
+  idea.line += ` Кэф ${dec.toFixed(2)}.`;
+  priced.push(idea);
+}
+const top = priced.slice(0, 5);
 const date = moscowDate();
 const hm = mskParts(NOW).hm;
 const lines = [
-  `# Лайнер, ${date}`,
+  `# Лайнер v2.0, ${date}`,
   "",
-  `${hm} по Москве. В Риге на час меньше. Собрано автоматически: таблица в командных видах, рейтинг в теннисе. Без тоталов и без ровной верхушки.`,
-  "",
-  "Рейтинг по шансу, что исход зайдёт, не по коэффициенту.",
+  `${hm} по Москве. В Риге на час меньше.`,
+  "Топ-5 на оставшийся день. Рынок тот же: победа в матче. В список попадает только исход с коэффициентом от 1.45. Короткие цены не берём. Порядок — по шансу зайти, не по коэффициенту.",
   "",
 ];
-if (!top.length) lines.push("Спокойных разрывов в ближайшие 18 часов нет.");
+if (!top.length) lines.push("Нет идей с коэффициентом от 1.45 на ближайшие сутки.");
 top.forEach((idea, i) => lines.push(`${i + 1}. ${idea.line}`));
 if (errors.length) {
   lines.push("", "Не удалось прочитать: " + errors.join("; "));
