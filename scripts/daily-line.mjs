@@ -595,6 +595,7 @@ for (const idea of ideas) {
   const dec = q ? (idea.side === "home" ? q.home : q.away) : null;
   if (!dec || dec < MIN_ODDS) continue;
   idea.odds = dec;
+  if (!/[.!?]$/.test(idea.line.trim())) idea.line += ".";
   idea.line += ` Кэф ${dec.toFixed(2)}.`;
   priced.push(idea);
 }
