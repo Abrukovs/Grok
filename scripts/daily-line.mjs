@@ -1,5 +1,9 @@
 // Daily conservative line. Runs in GitHub Actions. No secrets.
 // Writes docs/daily/YYYY-MM-DD.md (Moscow date).
+// Note, 2026-12-16: overnight NHL and NBA that finish by the next
+// morning count as today's list. A total is optional, only when the
+// match itself calls for it and the price is about 1.50. Weak against
+// weak is one such signal, not a reason to add a total every time.
 
 const NOW = Date.now();
 const HORIZON = 22 * 3600 * 1000;
