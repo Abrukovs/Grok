@@ -1,9 +1,10 @@
 // Daily conservative line. Runs in GitHub Actions. No secrets.
 // Writes docs/daily/YYYY-MM-DD.md (Moscow date).
 // Note, 2026-12-16: overnight NHL and NBA that finish by the next
-// morning count as today's list. A total is optional, only when the
-// match itself calls for it and the price is about 1.50. Weak against
-// weak is one such signal, not a reason to add a total every time.
+// morning count as today's list. A total is included only when the
+// teams' own scoring sits clearly to one side of the line and the
+// price is at least 1.45. Weak against weak lowers that bar slightly.
+// It never creates a total by itself.
 
 const NOW = Date.now();
 const HORIZON = 22 * 3600 * 1000;
@@ -551,15 +552,31 @@ async function loadQuotes() {
           const body = await getJson(`https://site.web.api.espn.com/apis/site/v2/sports/${path}/scoreboard?dates=${dates}`);
           for (const ev of body.events || []) {
             const c = ev.competitions?.[0];
-            const ml = c?.odds?.[0]?.moneyline;
-            if (!ml || !c?.competitors) continue;
+            const odds = c?.odds?.[0];
+            const ml = odds?.moneyline;
+            if (!c?.competitors) continue;
             const home = c.competitors.find((x) => x.homeAway === "home");
             const away = c.competitors.find((x) => x.homeAway === "away");
             const label = (side) => side?.team?.displayName || side?.athlete?.displayName || "";
-            const homeDec = americanToDecimal(ml.home?.close?.odds ?? ml.home?.open?.odds);
-            const awayDec = americanToDecimal(ml.away?.close?.odds ?? ml.away?.open?.odds);
-            if (!label(home) || !label(away) || !homeDec || !awayDec) continue;
-            quotes.push({ home: norm(label(home)), away: norm(label(away)), homeDec, awayDec });
+            const homeDec = ml ? americanToDecimal(ml.home?.close?.odds ?? ml.home?.open?.odds) : null;
+            const awayDec = ml ? americanToDecimal(ml.away?.close?.odds ?? ml.away?.open?.odds) : null;
+            const overDec = americanToDecimal(odds?.total?.over?.close?.odds ?? odds?.total?.over?.open?.odds);
+            const underDec = americanToDecimal(odds?.total?.under?.close?.odds ?? odds?.total?.under?.open?.odds);
+            const totalLine = Number(odds?.overUnder);
+            if (!label(home) || !label(away)) continue;
+            if ((!homeDec || !awayDec) && !Number.isFinite(totalLine)) continue;
+            quotes.push({
+              home: norm(label(home)),
+              away: norm(label(away)),
+              homeRaw: label(home),
+              awayRaw: label(away),
+              homeDec,
+              awayDec,
+              totalLine: Number.isFinite(totalLine) ? totalLine : null,
+              overDec,
+              underDec,
+              t: Date.parse(ev.date) || 0,
+            });
           }
         } catch (err) {
           console.error("odds", path, dates, err.message);
@@ -570,10 +587,100 @@ async function loadQuotes() {
   console.error("quotes", quotes.length);
 }
 
+const profiles = [];
+function addProfile(name, sport, off, def, weak) {
+  if (!name || !Number.isFinite(off) || !Number.isFinite(def)) return;
+  profiles.push({ name: norm(name), sport, off, def, weak: Boolean(weak) });
+}
+function profileFor(label, sport) {
+  const n = norm(label);
+  let exact = null;
+  const hits = [];
+  for (const p of profiles) {
+    if (p.sport !== sport) continue;
+    if (p.name === n) exact = p;
+    else if (namesHit(p.name, n)) hits.push(p);
+  }
+  return exact || (hits.length === 1 ? hits[0] : null);
+}
+async function loadProfiles() {
+  const nba = await getJson("https://site.web.api.espn.com/apis/v2/sports/basketball/nba/standings");
+  const nbaEntries = (nba.children || []).flatMap((g) => g.standings?.entries || []);
+  for (const e of nbaEntries) {
+    const s = Object.fromEntries((e.stats || []).map((x) => [x.name, x]));
+    const num = (k) => Number(s[k]?.value ?? s[k]?.displayValue);
+    addProfile(e.team?.displayName, "basketball", num("avgPointsFor"), num("avgPointsAgainst"), num("winPercent") < 0.42);
+  }
+  const nhl = await getJson("https://site.web.api.espn.com/apis/v2/sports/hockey/nhl/standings");
+  const nhlEntries = (nhl.children || []).flatMap((g) => g.standings?.entries || []);
+  for (const e of nhlEntries) {
+    const s = Object.fromEntries((e.stats || []).map((x) => [x.name, x]));
+    const num = (k) => Number(s[k]?.value ?? s[k]?.displayValue);
+    const gp = num("gamesPlayed");
+    if (!gp) continue;
+    addProfile(e.team?.displayName, "hockey", num("pointsFor") / gp, num("pointsAgainst") / gp, num("points") / gp < 1);
+  }
+  for (const [path] of FOOT_LEAGUES) {
+    try {
+      const body = await getJson(`https://site.web.api.espn.com/apis/v2/sports/${path}/standings`);
+      const groups = body.children?.length ? body.children : [{ standings: body.standings }];
+      for (const g of groups) {
+        for (const e of g.standings?.entries || []) {
+          const s = Object.fromEntries((e.stats || []).map((x) => [x.name, x]));
+          const num = (k) => Number(s[k]?.value ?? s[k]?.displayValue);
+          const gp = num("gamesPlayed");
+          if (!gp) continue;
+          const rank = Number(s.rank?.displayValue || 0);
+          addProfile(e.team?.displayName, "football", num("pointsFor") / gp, num("pointsAgainst") / gp, rank >= 15);
+        }
+      }
+    } catch (err) {
+      console.error("profile", path, err.message);
+    }
+  }
+}
+function sportOfQuote(q) {
+  if (q.totalLine >= 80) return "basketball";
+  if (q.totalLine >= 4 && q.totalLine <= 9) return "hockey";
+  if (q.totalLine > 0 && q.totalLine < 6) return "football";
+  return "";
+}
+function totalIdeas() {
+  const ideas = [];
+  for (const q of quotes) {
+    if (!q.totalLine || !q.overDec || !q.underDec) continue;
+    if (!q.t || q.t < NOW - 15 * 60 * 1000 || q.t > NOW + HORIZON) continue;
+    const sport = sportOfQuote(q);
+    if (!sport) continue;
+    const A = profileFor(q.homeRaw, sport);
+    const B = profileFor(q.awayRaw, sport);
+    if (!A || !B) continue;
+    const exp = (A.off + B.def) / 2 + (B.off + A.def) / 2;
+    const diff = exp - q.totalLine;
+    const unit = sport === "basketball" ? 8 : sport === "hockey" ? 0.7 : 0.45;
+    const bothWeak = A.weak && B.weak;
+    if (Math.abs(diff) < (bothWeak ? unit * 0.7 : unit)) continue;
+    const over = diff > 0;
+    const dec = over ? q.overDec : q.underDec;
+    if (dec < MIN_ODDS) continue;
+    const score = 3 + (Math.abs(diff) / unit) * 2.2 + (bothWeak ? 1.5 : 0);
+    const why = bothWeak ? " Оба внизу." : "";
+    ideas.push({
+      t: q.t,
+      score,
+      odds: dec,
+      side: "total",
+      line: `${mskParts(q.t).hm} ${q.homeRaw} — ${q.awayRaw}, тотал ${over ? "больше" : "меньше"} ${q.totalLine}. Ожидание по их матчам ${exp.toFixed(1)}.${why} Кэф ${dec.toFixed(2)}.`,
+    });
+  }
+  return ideas;
+}
+
 const ideas = [];
 const errors = [];
 try {
   await loadQuotes();
+  await loadProfiles();
 } catch (err) {
   errors.push(`odds: ${err.message}`);
   console.error("odds", err);
@@ -603,6 +710,8 @@ for (const idea of ideas) {
   idea.line += ` Кэф ${dec.toFixed(2)}.`;
   priced.push(idea);
 }
+priced.push(...totalIdeas());
+priced.sort((a, b) => b.score - a.score || a.t - b.t);
 const top = priced.slice(0, 5);
 const date = moscowDate();
 const hm = mskParts(NOW).hm;
@@ -610,7 +719,7 @@ const lines = [
   `# Лайнер v2.0, ${date}`,
   "",
   `${hm} по Москве. В Риге на час меньше.`,
-  "Топ-5 на оставшийся день. Рынок тот же: победа в матче. В список попадает только исход с коэффициентом от 1.45. Короткие цены не берём. Порядок — по шансу зайти, не по коэффициенту.",
+  "Топ-5 на оставшийся день, включая ночные НХЛ и НБА. Победа в матче. Тотал только если свои голы или очки заметно по одну сторону линии и коэффициент от 1.45. Слабый против слабого сам по себе тотал не создаёт. Короткие цены не берём. Порядок — по шансу зайти.",
   "",
 ];
 if (!top.length) lines.push("Нет идей с коэффициентом от 1.45 на ближайшие сутки.");
